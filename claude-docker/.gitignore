@@ -13,3 +13,8 @@ docker-compose.browser.yml
 # regenerated every run, never committed. Swaps claude-cli onto the Android
 # image and adds the adb-relay service + Android egress hosts.
 docker-compose.android.yml
+
+# Company root CA certificates for the sandbox images (ai-certs/README.md).
+# Built into the images, never committed.
+ai-certs/*.crt
+ai-certs/*.pem

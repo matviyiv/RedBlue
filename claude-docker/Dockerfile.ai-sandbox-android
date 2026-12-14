@@ -50,6 +50,14 @@ RUN apt-get update \
       openjdk-17-jdk-headless \
  && rm -rf /var/lib/apt/lists/*
 
+# Extra root CAs for HTTPS-inspecting networks, as in Dockerfile.ai-sandbox:
+# added to the system bundle (git, curl, and Node via NODE_EXTRA_CA_CERTS) and
+# to the JDK's cacerts (Gradle, sdkmanager). Before the SDK download below, so
+# that works behind the proxy too. No certificate files: no change.
+COPY ai-certs/ /tmp/ai-certs/
+RUN sh /tmp/ai-certs/install.sh && rm -rf /tmp/ai-certs
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+
 # Same non-root user as the base image, with the SAME numeric ids (100:101,
 # pinned in Dockerfile.ai-sandbox). The claude-home volume (login
 # credentials, ~/.claude.json), node_modules and gradle-cache are shared

@@ -4,12 +4,21 @@
 # (CI builds linux/amd64 that way); via compose, set CLAUDE_PLATFORM.
 FROM node:26-alpine
 
-# Install dependencies
+# Install dependencies (ca-certificates provides update-ca-certificates)
 RUN apk add --no-cache \
     bash \
     git \
     jq \
-    curl
+    curl \
+    ca-certificates
+
+# Extra root CAs for HTTPS-inspecting networks (Zscaler, a company proxy...):
+# every *.crt / *.pem in ai-certs/ is added to the system bundle. Node does not
+# read that bundle on its own, so NODE_EXTRA_CA_CERTS points Claude Code and
+# npm at it. With no certificate files this changes nothing. See ai-certs/README.md.
+COPY ai-certs/ /tmp/ai-certs/
+RUN sh /tmp/ai-certs/install.sh && rm -rf /tmp/ai-certs
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
 # Install Claude Code CLI globally
 RUN npm install -g @anthropic-ai/claude-code

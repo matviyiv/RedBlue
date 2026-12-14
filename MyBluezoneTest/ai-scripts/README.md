@@ -287,6 +287,24 @@ hosts are added to the allowlist for that run only, and check 7b validates the
 settings. The emulator has your Mac's network and the session gets `adb shell`
 on it, so read [`docs/android.md`](docs/android.md) before you turn this on.
 
+## Corporate HTTPS inspection (extra root CA) — optional
+
+On a network that inspects HTTPS (Zscaler, Netskope, a company proxy or VPN),
+Claude Code in the sandbox fails with `SELF_SIGNED_CERT_IN_CHAIN`: your Mac
+trusts the company's root certificate, the containers don't. Put that root,
+as a PEM file, in `ai-certs/` and rebuild the images:
+
+```bash
+security find-certificate -a -p -c "<name of the root>" \
+  /Library/Keychains/System.keychain > ai-certs/company-root-ca.pem
+./ai-scripts/start-cli.sh --update
+```
+
+Both Dockerfiles add every certificate there to the system bundle (git, curl,
+and Claude Code/npm through `NODE_EXTRA_CA_CERTS`) and, in the Android image,
+to the JDK (Gradle). Certificate files are git-ignored; a file with a private
+key fails the build. Details: `ai-certs/README.md`.
+
 ## Authentication
 
 A token is **optional**. Auth is resolved in this order:

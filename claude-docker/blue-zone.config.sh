@@ -351,20 +351,6 @@ BLUE_ZONE_BROWSER_MCP_TRANSPORT="${BLUE_ZONE_BROWSER_MCP_TRANSPORT:-sse}"
 # Claude container, so this is separate from CLAUDE_MEMORY).
 BLUE_ZONE_BROWSER_MEMORY="${BLUE_ZONE_BROWSER_MEMORY:-2g}"
 
-# ── Extra root CA (HTTPS-inspecting networks) — OFF by default ──────────────
-# On a network that inspects HTTPS (Zscaler, Netskope, a corporate proxy...),
-# every connection from the interactive session fails with
-# SELF_SIGNED_CERT_IN_CHAIN: your Mac trusts the company's root certificate,
-# the containers do not. Point this at that root as a PEM file and start-cli.sh
-# makes the session trust it (Claude Code, npm, git, curl, and Gradle when
-# Android is on), mounted read-only. Certificates only — a file with a private
-# key is refused. To export it on a Mac, find the company root in Keychain
-# Access (System or System Roots), File → Export Items… as .pem, or:
-#     security find-certificate -a -p -c "<name of the root>" \
-#       /Library/Keychains/System.keychain > ~/company-root-ca.pem
-# Not used by headless runs, which have no network.
-BLUE_ZONE_EXTRA_CA_FILE="${BLUE_ZONE_EXTRA_CA_FILE:-}"
-
 # ── Android build + emulator — OFF by default ────────────────────────────────
 # Interactive session only. When on, start-cli.sh:
 #   • runs claude-cli from Dockerfile.ai-sandbox-android (JDK 17, Android SDK,

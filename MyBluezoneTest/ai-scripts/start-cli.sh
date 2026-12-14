@@ -28,10 +28,6 @@ source "$SCRIPT_DIR/lib/blue-zone-browser.sh"
 # Optional Android build + emulator (off unless BLUE_ZONE_ANDROID_ENABLED=1).
 # shellcheck source=lib/blue-zone-android.sh
 source "$SCRIPT_DIR/lib/blue-zone-android.sh"
-# Optional extra root CA for HTTPS-inspecting networks (off unless
-# BLUE_ZONE_EXTRA_CA_FILE is set).
-# shellcheck source=lib/blue-zone-ca.sh
-source "$SCRIPT_DIR/lib/blue-zone-ca.sh"
 
 # Base file only, set early so every docker compose call below (including
 # --clear and the auth check) can find it — Docker Compose does not
@@ -152,19 +148,6 @@ fi
 # hosts to the session allowlist for THIS run only, and starts adb-relay — the
 # single TCP path to the emulator's adb port on the host. Settings that do not
 # validate abort the run rather than start with a policy we did not check.
-# ── Optional extra root CA ───────────────────────────────────────────────────
-# Checked here, before anything is built or started: a bad file aborts the run.
-# The trust files themselves are generated further down, once the image exists.
-if blue_zone_ca_enabled; then
-  echo -e "\n${BOLD}Step 3a: Checking extra CA certificate...${RESET}"
-  if ! blue_zone_ca_check; then
-    echo -e "\n${RED}${BOLD}Extra CA rejected — not starting.${RESET}"
-    echo    "Fix BLUE_ZONE_EXTRA_CA_FILE in blue-zone.config.sh, or unset it."
-    exit 1
-  fi
-  echo -e "  ${GREEN}OK${RESET} $(blue_zone_ca_count) certificate(s) from $BLUE_ZONE_EXTRA_CA_FILE"
-fi
-
 if blue_zone_android_enabled; then
   echo -e "\n${BOLD}Step 3b: Checking Android settings...${RESET}"
   if ! blue_zone_android_check; then
@@ -217,17 +200,6 @@ docker compose run --rm --no-deps --user 0 --entrypoint sh claude-cli -c \
   'd=/home/claude; [ "$(stat -c %U "$d" 2>/dev/null)" = claude ] && [ -z "$(find "$d" ! -user claude -print -quit 2>/dev/null)" ] || chown -R claude:claude "$d"' \
   >/dev/null 2>&1 || echo "  (note: could not pre-fix claude-home volume ownership)"
 
-# Extra CA: build the trust files from the image this session runs (it exists
-# now), then add the overlay that mounts them read-only.
-if blue_zone_ca_enabled; then
-  if blue_zone_android_enabled; then ca_java=1; else ca_java=0; fi
-  if ! blue_zone_ca_write "$(pwd)" "$ca_java"; then
-    echo -e "\n${RED}${BOLD}Could not set up the extra CA — not starting.${RESET}"
-    exit 1
-  fi
-  export COMPOSE_FILE="$COMPOSE_FILE:$BLUE_ZONE_CA_COMPOSE_FILE"
-fi
-
 # ── Show mount summary ────────────────────────────────────────────────────────
 echo -e "\n${BOLD}Mounting into container (writable — changes land in $BLUE_ZONE_ROOT):${RESET}"
 for folder in "${BLUE_ZONE_FOLDERS[@]}"; do
@@ -244,12 +216,6 @@ echo ""
 
 if blue_zone_browser_enabled; then
   blue_zone_browser_summary
-  echo ""
-fi
-
-if blue_zone_ca_enabled; then
-  echo -e "${BOLD}Extra CA${RESET} (BLUE_ZONE_EXTRA_CA_FILE): $BLUE_ZONE_EXTRA_CA_FILE"
-  echo -e "  trusted by Claude Code, npm, git, curl$(blue_zone_android_enabled && echo ', Gradle')"
   echo ""
 fi
 

@@ -287,30 +287,6 @@ hosts are added to the allowlist for that run only, and check 7b validates the
 settings. The emulator has your Mac's network and the session gets `adb shell`
 on it, so read [`docs/android.md`](docs/android.md) before you turn this on.
 
-## Corporate HTTPS inspection (extra root CA) — optional
-
-On a network that inspects HTTPS (Zscaler, Netskope, a company proxy or VPN),
-the interactive session fails with `SELF_SIGNED_CERT_IN_CHAIN`: your Mac trusts
-the company's root certificate, the containers don't. Export that root as a PEM
-file and point `BLUE_ZONE_EXTRA_CA_FILE` at it:
-
-```bash
-# Find the company root in Keychain Access (System / System Roots) and export
-# it as .pem, or:
-security find-certificate -a -p -c "<name of the root>" \
-  /Library/Keychains/System.keychain > ~/company-root-ca.pem
-
-BLUE_ZONE_EXTRA_CA_FILE=~/company-root-ca.pem ./ai-scripts/start-cli.sh
-```
-
-`start-cli.sh` checks the file (certificates only; a private key is refused),
-builds the trust files from the session's own image, and mounts them read-only.
-Claude Code, npm, git and curl trust it, and so does Gradle when Android is on.
-Set it in `blue-zone.config.sh` to make it permanent. Headless runs have no
-network and don't use it. Building the images also goes through your network:
-if `docker compose build` fails with certificate errors, that needs your IT's
-Docker Desktop setup, not this setting.
-
 ## Authentication
 
 A token is **optional**. Auth is resolved in this order:

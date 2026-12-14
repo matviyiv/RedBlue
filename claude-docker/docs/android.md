@@ -109,6 +109,32 @@ Build output works the same way. `build/`, `.gradle/`, `.cxx/`, `.kotlin/` and
 repo ignores them (`BLUE_ZONE_BUILD_OUTPUT_DIRS` in `blue-zone.config.sh`), so
 a build in the session never shows up in `sync-back.sh`.
 
+## Build files stripped by the content denylist
+
+If your Gradle files name a company Gradle/Maven mirror and that name is on the
+content denylist, `settings.gradle`, `gradle/wrapper/gradle-wrapper.properties`,
+init scripts and files pulled in with `apply from:` never reach the blue zone.
+`bz-android` then stops with a list of the missing files instead of a Gradle
+error. The sandbox can't reach your mirror anyway, so if every dependency is
+public, give it sandbox copies that use public repositories:
+
+```bash
+./ai-scripts/android-overrides.sh          # copies each stripped build file to
+                                           # android/blue-zone-overrides/<same path>
+                                           # and lists the lines naming the mirror
+# edit those lines: repositories { google(); mavenCentral(); gradlePluginPortal() }
+#                   distributionUrl=https\://services.gradle.org/distributions/gradle-<version>-bin.zip
+./ai-scripts/android-overrides.sh check    # fails while a copy still has a denylisted string
+```
+
+Review and commit `android/blue-zone-overrides/`. It is ordinary source: it is
+filtered like everything else (a copy that still names the mirror is dropped),
+and `bz-android prepare` puts each copy in place only where the real file is
+missing. `sync-back.sh` never copies them over your real files (they collide
+with red-zone paths and are reported as blocked). Source files dropped by the
+denylist, such as a test that names an internal host, are not covered: they
+stay out of the sandbox.
+
 ## Network
 
 While Android is on, the session's egress proxy gets

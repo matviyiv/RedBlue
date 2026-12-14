@@ -287,6 +287,12 @@ hosts are added to the allowlist for that run only, and check 7b validates the
 settings. The emulator has your Mac's network and the session gets `adb shell`
 on it, so read [`docs/android.md`](docs/android.md) before you turn this on.
 
+If your Gradle files name a company mirror that is on the content denylist,
+they never reach the session and the build can't start. When every dependency
+is public, `./ai-scripts/android-overrides.sh` makes sandbox copies in
+`android/blue-zone-overrides/` for you to point at public repositories; see
+"Build files stripped by the content denylist" in `docs/android.md`.
+
 ## Corporate HTTPS inspection (extra root CA) — optional
 
 On a network that inspects HTTPS (Zscaler, Netskope, a company proxy or VPN),

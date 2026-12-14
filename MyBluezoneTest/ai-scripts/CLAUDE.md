@@ -230,6 +230,13 @@ bz-android logs                    # logcat: errors + ReactNativeJS
   `android/gradle.properties`. All of these are red zone: they are
   never synced back, and Firebase calls will fail at runtime — expected here.
   Never try to obtain the real files.
+- If `bz-android` says Gradle build files (`settings.gradle`,
+  `gradle-wrapper.properties`, scripts pulled in with `apply from:`) are not in
+  this workspace, they were stripped on purpose — usually because they name a
+  company mirror. Do **not** write your own versions or download Gradle some
+  other way. Tell the developer to run `./ai-scripts/android-overrides.sh` on
+  their machine and start a new session. Sandbox copies they keep in
+  `android/blue-zone-overrides/` are put in place automatically.
 - Run Android unit tests with `bz-android test`, not `./gradlew test` directly:
   it fills in the stripped files first and avoids a JVM setting that breaks the
   React Native build. It ends with a pass/fail summary and the failing test names.

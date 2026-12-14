@@ -187,12 +187,76 @@ hermesEnabled=${BZ_ANDROID_HERMES:-true}
 PROPS
 }
 
+# Sandbox copies of build files the content denylist stripped (usually for
+# naming a company mirror), kept by the developer in
+# android/blue-zone-overrides/<path> — see ai-scripts/android-overrides.sh.
+# Each is put in place only where the real file is missing; never overwrites.
+apply_overrides() {
+  local android="$1/android" ov="$1/android/blue-zone-overrides" rel
+  [ -d "$ov" ] || return 0
+  while IFS= read -r rel; do
+    [ -e "$android/$rel" ] && continue
+    mkdir -p "$(dirname "$android/$rel")"
+    cp "$ov/$rel" "$android/$rel"
+    say "used sandbox copy android/$rel (from android/blue-zone-overrides — never synced back)"
+  done < <(cd "$ov" && find . -type f ! -name README.md | sed 's|^\./||' | LC_ALL=C sort)
+}
+
+# a/b/../c -> a/c, ./ dropped — for display only.
+tidy_path() {
+  local p="$1" prev=""
+  while [ "$p" != "$prev" ]; do
+    prev="$p"
+    p="$(printf '%s' "$p" | sed -E 's#/\./#/#g; s#[^/]+/\.\./##')"
+  done
+  printf '%s' "$p"
+}
+
+# Gradle cannot start without these. Missing ones were stripped from the blue
+# zone; say so plainly instead of letting Gradle fail with a wrapper error.
+check_gradle_files() {
+  local android="$1/android" f dir ref missing=()
+  [ -f "$android/gradle/wrapper/gradle-wrapper.properties" ] \
+    || missing+=("android/gradle/wrapper/gradle-wrapper.properties")
+  [ -f "$android/settings.gradle" ] || [ -f "$android/settings.gradle.kts" ] \
+    || missing+=("android/settings.gradle")
+  # Scripts pulled in with `apply from: '<relative path>'`.
+  for f in "$android"/build.gradle "$android"/build.gradle.kts \
+           "$android"/app/build.gradle "$android"/app/build.gradle.kts \
+           "$android"/settings.gradle "$android"/settings.gradle.kts; do
+    [ -f "$f" ] || continue
+    dir="$(dirname "$f")"
+    while IFS= read -r ref; do
+      case "$ref" in ''|*'$'*|/*|http*) continue ;; esac
+      [ -e "$dir/$ref" ] || missing+=("$(tidy_path "android${dir#"$android"}/$ref")")
+    done < <(sed -nE "s/.*apply[[:space:]]*\(?[[:space:]]*from[[:space:]]*[:=][[:space:]]*(file\()?[\"']([^\"']+)[\"'].*/\2/p" "$f")
+  done
+  [ "${#missing[@]}" -eq 0 ] && return 0
+  {
+    printf '\033[0;31m[bz-android]\033[0m Gradle cannot run: these build files are not in this workspace:\n'
+    printf '  %s\n' "${missing[@]}"
+    cat <<'MSG'
+They were stripped from the blue zone (BLUE_ZONE_MANIFEST.md says why) —
+usually because they name a company Gradle/Maven mirror. Do not recreate them.
+Ask the developer to run, on their machine:
+
+    ./ai-scripts/android-overrides.sh
+
+It makes reviewed sandbox copies (mirror swapped for public repositories) in
+android/blue-zone-overrides/, which the next session puts in place.
+MSG
+  } >&2
+  exit 1
+}
+
 cmd_prepare() {
   local root app gradle
   root="$(project_dir "${1:-}")"
   app="$root/android/app"
+  apply_overrides "$root"
   gradle="$(ls "$app"/build.gradle "$app"/build.gradle.kts 2>/dev/null | head -1 || true)"
   [ -n "$gradle" ] || die "no android/app/build.gradle(.kts) in $root"
+  check_gradle_files "$root"
 
   # AndroidManifest.xml and gradle.properties are stripped by the default
   # red-zone rules; a build cannot start without them.

@@ -210,8 +210,10 @@ bz-android logs                    # logcat: errors + ReactNativeJS
 ```
 
 - `bz-android prepare` (run by `build`/`run`) adds a throwaway
-  `android/app/debug.keystore` and, if the Google Services plugin is applied, a
-  placeholder `android/app/google-services.json`. Both are red zone: they are
+  `android/app/debug.keystore`; if the Google Services plugin is applied, a
+  placeholder `android/app/google-services.json`; and, when the real ones were
+  stripped, a minimal `android/app/src/main/AndroidManifest.xml` and
+  `android/gradle.properties`. All of these are red zone: they are
   never synced back, and Firebase calls will fail at runtime — expected here.
   Never try to obtain the real files.
 - Gradle reaches only Google Maven, Maven Central and the Gradle portal through

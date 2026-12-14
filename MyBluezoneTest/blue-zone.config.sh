@@ -105,8 +105,25 @@ BLUE_ZONE_PRUNE_DIRS=(
   Pods
   .cxx
   .gradle
+  .kotlin
+  .externalNativeBuild
   DerivedData
   xcuserdata
+)
+
+# ── Build output the session generates, never tracked ───────────────────────
+# Builds run INSIDE the blue zone (e.g. `bz-android build`) write thousands of
+# files under the mounted folders. These paths (relative to the blue-zone root,
+# `**` = any depth) are ignored by the shadow git, so sync-back never sees them
+# as files Claude created. They are also red zone above, so even if one slipped
+# through it would be blocked, not copied into your repo. Add your own build
+# output folders here if a build in the session leaves new ones behind.
+BLUE_ZONE_BUILD_OUTPUT_DIRS=(
+  "android/**/build"
+  "android/**/.gradle"
+  "android/**/.cxx"
+  "android/**/.kotlin"
+  "android/**/.externalNativeBuild"
 )
 
 # ── Per-folder exclusions ────────────────────────────────────────────────────
@@ -178,6 +195,9 @@ signing.properties
 .gradle/
 build/
 **/build/
+.cxx/
+.kotlin/
+.externalNativeBuild/
 .idea/
 local.properties
 gradle.properties

@@ -55,7 +55,13 @@ if [ "${1:-}" = "--update" ]; then
   # The Android image is separate (claude-code-android:latest) and carries its
   # own copy of the CLI, so it needs the same forced rebuild.
   if blue_zone_android_enabled; then
-    blue_zone_android_write "$(pwd)"
+    if ! blue_zone_android_check; then
+      echo -e "\n${RED}${BOLD}Android settings rejected — Android image not rebuilt.${RESET}"
+      echo    "Fix BLUE_ZONE_ANDROID_* in blue-zone.config.sh, or set"
+      echo    "BLUE_ZONE_ANDROID_ENABLED=0."
+      exit 1
+    fi
+    blue_zone_android_write "$(pwd)" || exit 1
     docker rmi -f claude-code-android:latest >/dev/null 2>&1 || true
     docker compose -f docker-compose.ai-sandbox.yml -f "$BLUE_ZONE_ANDROID_COMPOSE_FILE" \
       build --no-cache --pull claude-cli
@@ -150,7 +156,7 @@ if blue_zone_android_enabled; then
     echo    "BLUE_ZONE_ANDROID_ENABLED=0 to run without Android."
     exit 1
   fi
-  blue_zone_android_write "$(pwd)"
+  blue_zone_android_write "$(pwd)" || exit 1
   export COMPOSE_FILE="$COMPOSE_FILE:$BLUE_ZONE_ANDROID_COMPOSE_FILE"
   PROMPT_NOTES="$PROMPT_NOTES$(blue_zone_android_prompt_note)
 "
@@ -170,6 +176,17 @@ docker compose run --rm --no-deps --user 0 --entrypoint sh claude-code -c \
 
 # Same for the Gradle cache volume, which only exists with Android on.
 if blue_zone_android_enabled; then
+  # The `run` below would build a missing Android image with its output thrown
+  # away: several silent minutes on first use, and a failed build reported only
+  # as an ownership note. Build it here, in the open, and stop if it fails.
+  if ! docker image inspect claude-code-android:latest >/dev/null 2>&1; then
+    echo -e "\n${BOLD}Building the Android image (first run only — this takes several minutes)...${RESET}"
+    if ! docker compose build claude-cli; then
+      echo -e "\n${RED}${BOLD}Android image build failed — not starting.${RESET}"
+      echo    "See the build output above, or set BLUE_ZONE_ANDROID_ENABLED=0 to run without Android."
+      exit 1
+    fi
+  fi
   docker compose run --rm --no-deps --user 0 --entrypoint sh claude-cli -c \
     'd=/opt/gradle-home; [ "$(stat -c %U "$d" 2>/dev/null)" = claude ] || chown -R claude:claude "$d"' \
     >/dev/null 2>&1 || echo "  (note: could not pre-fix gradle-cache volume ownership)"

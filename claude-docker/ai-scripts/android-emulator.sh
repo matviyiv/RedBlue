@@ -28,6 +28,11 @@ source "$SCRIPT_DIR/lib/blue-zone-android.sh"
 : "${BLUE_ZONE_ANDROID_AVD:=bluezone}"
 : "${BLUE_ZONE_ANDROID_SYSTEM_IMAGE:=system-images;android-35;google_apis;arm64-v8a}"
 : "${BLUE_ZONE_ANDROID_DEVICE:=pixel_7}"
+# Seconds `start` waits for the emulator to boot before giving up.
+: "${BLUE_ZONE_ANDROID_BOOT_TIMEOUT:=300}"
+case "$BLUE_ZONE_ANDROID_BOOT_TIMEOUT" in
+  ''|*[!0-9]*) echo "BLUE_ZONE_ANDROID_BOOT_TIMEOUT must be a number of seconds." >&2; exit 1 ;;
+esac
 
 CONSOLE_PORT=$((BLUE_ZONE_ANDROID_ADB_PORT - 1))
 SERIAL="emulator-$CONSOLE_PORT"
@@ -40,6 +45,19 @@ AVDMANAGER="$SDK/cmdline-tools/latest/bin/avdmanager"
 
 say()  { printf '\033[0;36m[emulator]\033[0m %s\n' "$*"; }
 die()  { printf '\033[0;31m[emulator]\033[0m %s\n' "$*" >&2; exit 1; }
+
+EMULATOR_LOG=/tmp/bluezone-emulator.log
+
+# Print why boot failed, with the emulator's own log, and exit.
+boot_failed() {
+  printf '\033[0;31m[emulator]\033[0m %s\n' "$1" >&2
+  if [ -s "$EMULATOR_LOG" ]; then
+    echo "--- last lines of $EMULATOR_LOG ---" >&2
+    tail -n 25 "$EMULATOR_LOG" >&2
+  fi
+  echo "Is the AVD already running on another port, or open in Android Studio? ($0 status)" >&2
+  exit 1
+}
 
 need() { [ -x "$1" ] || die "$1 not found — install it with Android Studio's SDK Manager ($2)."; }
 
@@ -66,6 +84,7 @@ cmd_start() {
   "$EMULATOR" -list-avds | grep -qx "$BLUE_ZONE_ANDROID_AVD" \
     || die "no AVD '$BLUE_ZONE_ANDROID_AVD' — run: $0 create"
 
+  local emu_pid="" state boot deadline
   if "$ADB" devices | grep -q "^$SERIAL"; then
     say "$SERIAL already running."
   else
@@ -73,11 +92,25 @@ cmd_start() {
     # -no-snapshot-save: every session starts from the same clean state, so
     # nothing a previous session left on the device survives a restart.
     nohup "$EMULATOR" -avd "$BLUE_ZONE_ANDROID_AVD" -port "$CONSOLE_PORT" \
-      -no-snapshot-save -no-boot-anim >/tmp/bluezone-emulator.log 2>&1 &
+      -no-snapshot-save -no-boot-anim >"$EMULATOR_LOG" 2>&1 &
+    emu_pid=$!
   fi
 
-  "$ADB" -s "$SERIAL" wait-for-device
-  until [ "$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do
+  # Wait for the device, then for boot, within one deadline. Bounded, and
+  # stopped early if the emulator we launched dies (AVD locked or already
+  # running on another port, bad system image, ...). macOS has no `timeout`.
+  deadline=$((SECONDS + BLUE_ZONE_ANDROID_BOOT_TIMEOUT))
+  while :; do
+    if [ -n "$emu_pid" ] && ! kill -0 "$emu_pid" 2>/dev/null; then
+      boot_failed "the emulator exited before it finished booting."
+    fi
+    state="$("$ADB" -s "$SERIAL" get-state 2>/dev/null || true)"
+    if [ "$state" = "device" ]; then
+      boot="$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+      [ "$boot" = "1" ] && break
+    fi
+    [ "$SECONDS" -lt "$deadline" ] \
+      || boot_failed "$SERIAL did not finish booting within ${BLUE_ZONE_ANDROID_BOOT_TIMEOUT}s (adb state: ${state:-not attached})."
     sleep 2
   done
 

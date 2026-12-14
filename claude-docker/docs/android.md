@@ -56,14 +56,18 @@ BLUE_ZONE_ANDROID_ENABLED=1 ./ai-scripts/start-cli.sh
 
 (Or set `BLUE_ZONE_ANDROID_ENABLED=1` in `blue-zone.config.sh`.) The first run
 builds `claude-code-android:latest` (about 2.6 GB compressed, 9.4 GB on disk;
-several minutes).
+several minutes, with the build output shown). If that build fails, the run stops.
+
+`android-emulator.sh start` waits up to `BLUE_ZONE_ANDROID_BOOT_TIMEOUT` seconds
+(default 300) for boot. If the emulator exits or doesn't boot in time, it stops
+and prints the end of `/tmp/bluezone-emulator.log`.
 
 Inside the session, Claude uses `bz-android`:
 
 | Command | Does |
 |---------|------|
 | `bz-android connect` | `adb connect adb-relay:5555`, waits for boot, `adb reverse tcp:8081 tcp:8081` |
-| `bz-android prepare` | Adds a throwaway `android/app/debug.keystore`, and a placeholder `google-services.json` if the Google Services plugin is applied. Never overwrites anything. |
+| `bz-android prepare` | Adds a throwaway `android/app/debug.keystore`, a placeholder `google-services.json` if the Google Services plugin is applied, and a minimal `AndroidManifest.xml` and `android/gradle.properties` if they were stripped. Never overwrites anything. |
 | `bz-android build` | `prepare` + `./gradlew assembleDebug` |
 | `bz-android run` | `connect` + `prepare` + Metro in background + `react-native run-android --no-packager --active-arch-only` |
 | `bz-android screenshot [file]` | `adb exec-out screencap -p` (Claude can then read the PNG) |
@@ -78,16 +82,31 @@ with `-no-snapshot-save`, so the next boot starts clean.
 
 ## Red-zone files a debug build needs
 
-The blue zone strips `*.keystore` and `google-services.json`. Without them a
-React Native debug build fails. `bz-android prepare` generates stand-ins:
+The blue zone strips `*.keystore`, `google-services.json`, `AndroidManifest.xml`
+and `gradle.properties`. Without them a React Native debug build fails.
+`bz-android prepare` generates stand-ins for whichever are missing:
 
 - **debug.keystore**: generated in the image with the standard, public Android
   debug credentials. It isn't your keystore and can't sign a release.
 - **google-services.json**: a placeholder with your `applicationId` (plus any
   `applicationIdSuffix`) and dummy values. It's enough for the Gradle plugin, but
   Firebase calls fail at runtime.
+- **AndroidManifest.xml** (`android/app/src/main/`): declares `MainActivity`
+  and `MainApplication` (found from their source files), the INTERNET
+  permission and cleartext traffic for Metro. Permissions, other activities,
+  deep links and `<meta-data>` from your real manifest are **not** in it, so
+  features that depend on them won't work in the sandbox build.
+- **android/gradle.properties**: the React Native template's keys:
+  `android.useAndroidX=true`, `newArchEnabled=true`, `hermesEnabled=true`. If
+  your project differs, set `BZ_ANDROID_NEW_ARCH=false` or `BZ_ANDROID_HERMES=false`
+  in the session before building.
 
-Both match red-zone rules, so `sync-back.sh` never copies them into your repo.
+All of them match red-zone rules, so `sync-back.sh` never copies them into your repo.
+
+Build output works the same way. `build/`, `.gradle/`, `.cxx/`, `.kotlin/` and
+`.externalNativeBuild/` under `android/` are red zone, and the sandbox's git
+repo ignores them (`BLUE_ZONE_BUILD_OUTPUT_DIRS` in `blue-zone.config.sh`), so
+a build in the session never shows up in `sync-back.sh`.
 
 ## Network
 
@@ -154,6 +173,8 @@ install it yourself.
 | `429 Too Many Requests` from Maven Central | Rate limiting on the network you're on. Retry; the `gradle-cache` volume keeps what was fetched. |
 | Gradle killed / exit 137 | Raise Docker Desktop's VM memory and `BLUE_ZONE_ANDROID_MEMORY`. |
 | `[CXX1210] No compatible library found` | `JAVA_TOOL_OPTIONS` is set (even empty) and Gradle was run directly, not via `bz-android`. `unset JAVA_TOOL_OPTIONS` and rebuild. |
+| `Manifest file does not exist` / `android.useAndroidX property is not enabled` | Gradle was run directly, not via `bz-android`. Run `bz-android prepare` first. |
+| `android-emulator.sh start` gives up | It prints the emulator log tail. Usually the AVD is already running (another port, or Android Studio). Raise `BLUE_ZONE_ANDROID_BOOT_TIMEOUT` for slow first boots. |
 | Very slow first build | Expected: cold cache plus Rosetta. Later builds are incremental. |
 
 ## Status of this feature

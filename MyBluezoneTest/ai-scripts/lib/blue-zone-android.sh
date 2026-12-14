@@ -82,6 +82,11 @@ blue_zone_android_check() {
        fi ;;
   esac
 
+  # Written verbatim into the compose overlay: a comma-separated list, nothing else.
+  if [[ ! "$BLUE_ZONE_ANDROID_ABIS" =~ ^[a-z0-9_-]+(,[a-z0-9_-]+)*$ ]]; then
+    echo -e "  ${RED}VIOLATION${RESET} - BLUE_ZONE_ANDROID_ABIS '$BLUE_ZONE_ANDROID_ABIS' must be a comma-separated list such as arm64-v8a,x86_64."
+    bad=1
+  fi
   for abi in ${BLUE_ZONE_ANDROID_ABIS//,/ }; do
     case "$abi" in
       arm64-v8a|armeabi-v7a|x86|x86_64) ;;
@@ -89,14 +94,14 @@ blue_zone_android_check() {
     esac
   done
 
-  case "$BLUE_ZONE_ANDROID_MEMORY" in
-    *[0-9]g|*[0-9]m) ;;
-    *) echo -e "  ${RED}VIOLATION${RESET} - BLUE_ZONE_ANDROID_MEMORY '$BLUE_ZONE_ANDROID_MEMORY' must look like 10g or 8192m."; bad=1 ;;
-  esac
-  case "$BLUE_ZONE_ANDROID_GRADLE_HEAP" in
-    *[0-9]g|*[0-9]m) ;;
-    *) echo -e "  ${RED}VIOLATION${RESET} - BLUE_ZONE_ANDROID_GRADLE_HEAP '$BLUE_ZONE_ANDROID_GRADLE_HEAP' must look like 4g or 4096m."; bad=1 ;;
-  esac
+  # Both values are written verbatim into the compose overlay and Gradle's
+  # properties, so the WHOLE value must be a size: digits then g or m.
+  if [[ ! "$BLUE_ZONE_ANDROID_MEMORY" =~ ^[0-9]+[gm]$ ]]; then
+    echo -e "  ${RED}VIOLATION${RESET} - BLUE_ZONE_ANDROID_MEMORY '$BLUE_ZONE_ANDROID_MEMORY' must look like 10g or 8192m."; bad=1
+  fi
+  if [[ ! "$BLUE_ZONE_ANDROID_GRADLE_HEAP" =~ ^[0-9]+[gm]$ ]]; then
+    echo -e "  ${RED}VIOLATION${RESET} - BLUE_ZONE_ANDROID_GRADLE_HEAP '$BLUE_ZONE_ANDROID_GRADLE_HEAP' must look like 4g or 4096m."; bad=1
+  fi
 
   # Egress hosts become exact-match lines in the proxy's regex filter. Anything
   # that is not a plain hostname could widen it, so refuse it outright.
@@ -124,6 +129,12 @@ blue_zone_android_check() {
 blue_zone_android_write() {
   local project_root="$1"
   local dir="$BLUE_ZONE_ANDROID_DIR" h esc
+  # Every value below lands in a generated file verbatim; never write from
+  # settings that have not passed the check, whichever caller forgot to run it.
+  if ! blue_zone_android_check >/dev/null; then
+    echo -e "${RED}Android settings rejected — not writing the Android overlay.${RESET}" >&2
+    return 1
+  fi
   mkdir -p "$dir"
 
   {

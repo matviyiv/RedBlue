@@ -69,6 +69,7 @@ Inside the session, Claude uses `bz-android`:
 | `bz-android connect` | `adb connect adb-relay:5555`, waits for boot, `adb reverse tcp:8081 tcp:8081` |
 | `bz-android prepare` | Adds a throwaway `android/app/debug.keystore`, a placeholder `google-services.json` if the Google Services plugin is applied, and a minimal `AndroidManifest.xml` and `android/gradle.properties` if they were stripped. Never overwrites anything. |
 | `bz-android build` | `prepare` + `./gradlew assembleDebug` |
+| `bz-android test [args]` | `prepare` + `./gradlew testDebugUnitTest` (JVM unit tests, no emulator), then a pass/fail summary with failing test names. Extra args go to Gradle, e.g. `--tests '*LoginTest*'` |
 | `bz-android run` | `connect` + `prepare` + Metro in background + `react-native run-android --no-packager --active-arch-only` |
 | `bz-android screenshot [file]` | `adb exec-out screencap -p` (Claude can then read the PNG) |
 | `bz-android logs` | logcat: errors + `ReactNativeJS` |

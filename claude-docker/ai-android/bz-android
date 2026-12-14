@@ -9,6 +9,9 @@
 #                                 google-services.json, AndroidManifest.xml,
 #                                 gradle.properties) — never overwrites
 #   bz-android build [dir]        prepare + ./gradlew assembleDebug
+#   bz-android test [dir] [args]  prepare + JVM unit tests (testDebugUnitTest),
+#                                 no emulator needed; args go to Gradle,
+#                                 e.g. --tests '*LoginViewModelTest*'
 #   bz-android run [dir]          connect + prepare + Metro + install & launch
 #   bz-android screenshot [file]  save the emulator screen as PNG
 #   bz-android logs [lines]       recent logcat: errors + ReactNativeJS
@@ -259,6 +262,56 @@ cmd_build() {
   find "$root/android/app/build/outputs/apk" -name '*.apk' -printf '  %p (%s bytes)\n' 2>/dev/null || true
 }
 
+# ── test ─────────────────────────────────────────────────────────────────────
+# JVM unit tests (src/test/...): run in this container, no emulator needed.
+# bz-android test [dir] [gradle args...]   e.g.  bz-android test --tests '*Foo*'
+cmd_test() {
+  local root task="testDebugUnitTest" rc=0 since
+  if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then root="$(project_dir "$1")"; shift
+  else root="$(project_dir "")"; fi
+  cmd_prepare "$root"
+  [ -d "$root/node_modules/react-native" ] || die "node_modules is not installed — run yarn/npm install in $root first."
+  clear_java_tool_options
+  say "$task $*"
+  # Results from THIS run only: Gradle leaves older XML from earlier runs and
+  # from tasks it skipped as up to date.
+  since="$(mktemp)"
+  (cd "$root/android" && ./gradlew "$task" --console=plain --continue "$@") || rc=$?
+  test_summary "$root/android" "$since"
+  rm -f "$since"
+  [ "$rc" -eq 0 ] || die "unit tests failed (gradle exit $rc) — see the failures above and the HTML report."
+  say "unit tests passed."
+}
+
+# Totals and failed test names from the JUnit XML Gradle wrote since <marker>.
+test_summary() {
+  local android="$1" since="$2" files
+  files="$(find "$android" -path '*/build/test-results/*' -name 'TEST-*.xml' -newer "$since" 2>/dev/null || true)"
+  if [ -z "$files" ]; then
+    warn "no test results from this run (no src/test sources, tests up to date, or the build failed first)."
+    return 0
+  fi
+  # shellcheck disable=SC2086  # word-split the file list on purpose
+  awk '
+    /<testsuite / {
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^tests=/)    { gsub(/[^0-9]/, "", $i); t += $i }
+        if ($i ~ /^failures=/) { gsub(/[^0-9]/, "", $i); f += $i }
+        if ($i ~ /^errors=/)   { gsub(/[^0-9]/, "", $i); e += $i }
+        if ($i ~ /^skipped=/)  { gsub(/[^0-9]/, "", $i); k += $i }
+      }
+    }
+    /<testcase / { match($0, /name="[^"]*"/); name = substr($0, RSTART + 6, RLENGTH - 7)
+                   match($0, /classname="[^"]*"/); cls = substr($0, RSTART + 11, RLENGTH - 12) }
+    /<(failure|error)[ >]/ { failed[++n] = cls "." name }
+    END {
+      printf "[bz-android] tests: %d, failed: %d, errors: %d, skipped: %d\n", t, f, e, k
+      for (i = 1; i <= n && i <= 30; i++) printf "  FAILED %s\n", failed[i]
+      if (n > 30) printf "  ... and %d more\n", n - 30
+    }' $files
+  find "$android" -path '*/build/reports/tests/*' -name index.html -printf '  report: %p\n' 2>/dev/null || true
+}
+
 # ── run ──────────────────────────────────────────────────────────────────────
 metro_running() {
   curl -fs --noproxy '*' "http://localhost:$METRO_PORT/status" 2>/dev/null | grep -q "packager-status:running"
@@ -310,9 +363,10 @@ case "${1:-}" in
   connect)    shift; cmd_connect "$@" ;;
   prepare)    shift; cmd_prepare "$@" ;;
   build)      shift; cmd_build "$@" ;;
+  test)       shift; cmd_test "$@" ;;
   run)        shift; cmd_run "$@" ;;
   screenshot) shift; cmd_screenshot "$@" ;;
   logs)       shift; cmd_logs "$@" ;;
   status)     shift; cmd_status "$@" ;;
-  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

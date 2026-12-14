@@ -212,7 +212,7 @@ your-project/
 ├── ai-proxy/                      <- Egress allowlist proxy
 ├── ai-playwright/                 <- Optional browser (Playwright MCP), own container
 ├── ai-adb-relay/                  <- Optional Android: one-port relay to the host emulator
-├── ai-android/bz-android          <- Optional Android: in-session helper (build/run/screenshot)
+├── ai-android/bz-android          <- Optional Android: in-session helper (build/test/run/screenshot)
 ├── .claude-blue-zone/             <- Shared agents & skills (committed, mounted :ro)
 │   ├── agents/                    <-   -> /workspace/.claude/agents
 │   └── skills/                    <-   -> /workspace/.claude/skills
@@ -282,7 +282,7 @@ your Mac and the session reaches only its adb port through a one-port relay:
 BLUE_ZONE_ANDROID_ENABLED=1 ./ai-scripts/start-cli.sh
 ```
 
-In the session Claude uses `bz-android build | run | screenshot | logs`. Gradle's
+In the session Claude uses `bz-android build | test | run | screenshot | logs`. Gradle's
 hosts are added to the allowlist for that run only, and check 7b validates the
 settings. The emulator has your Mac's network and the session gets `adb shell`
 on it, so read [`docs/android.md`](docs/android.md) before you turn this on.

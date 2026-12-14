@@ -270,6 +270,6 @@ blue_zone_android_summary() {
 
 blue_zone_android_prompt_note() {
   cat <<NOTE
-Android is enabled in this sandbox. The JDK, Android SDK and NDK are installed; the emulator runs on the user's machine and is reachable ONLY through adb at $BLUE_ZONE_ANDROID_ADB_PORT on the relay (adb target adb-relay:5555). Use the bz-android helper: 'bz-android connect' (adb + reverse Metro port), 'bz-android build' (debug APK), 'bz-android run' (Metro + install + launch), 'bz-android screenshot /tmp/s.png' (then read the PNG to see the screen), 'bz-android logs'. Builds are limited to ABIs $BLUE_ZONE_ANDROID_ABIS. Never try to reach the emulator console or the host any other way.
+Android is enabled in this sandbox. The JDK, Android SDK and NDK are installed; the emulator runs on the user's machine and is reachable ONLY through adb at $BLUE_ZONE_ANDROID_ADB_PORT on the relay (adb target adb-relay:5555). Use the bz-android helper: 'bz-android connect' (adb + reverse Metro port), 'bz-android build' (debug APK), 'bz-android test' (JVM unit tests, no emulator; extra args go to Gradle, e.g. --tests '*FooTest*'), 'bz-android run' (Metro + install + launch), 'bz-android screenshot /tmp/s.png' (then read the PNG to see the screen), 'bz-android logs'. Builds are limited to ABIs $BLUE_ZONE_ANDROID_ABIS. Never try to reach the emulator console or the host any other way.
 NOTE
 }

@@ -57,7 +57,9 @@ cmd_connect() {
     || die "emulator did not come online within 60s (check the emulator window for an authorization prompt)."
   local boot=""
   for _ in $(seq 1 90); do
-    boot="$(adb -s "$ADB_TARGET" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+    # `|| true`: a transient adb error (device briefly offline) must retry,
+    # not end the script silently under set -e.
+    boot="$(adb -s "$ADB_TARGET" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
     [ "$boot" = "1" ] && break
     sleep 2
   done

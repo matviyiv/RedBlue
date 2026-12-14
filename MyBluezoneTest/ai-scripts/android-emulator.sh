@@ -34,6 +34,10 @@ case "$BLUE_ZONE_ANDROID_BOOT_TIMEOUT" in
   ''|*[!0-9]*) echo "BLUE_ZONE_ANDROID_BOOT_TIMEOUT must be a number of seconds." >&2; exit 1 ;;
 esac
 
+# The console port is derived from the adb port, so a bad value would point
+# the emulator (and the boot wait) at a serial that never appears.
+blue_zone_android_check_port \
+  || { echo "Fix BLUE_ZONE_ANDROID_ADB_PORT in blue-zone.config.sh." >&2; exit 1; }
 CONSOLE_PORT=$((BLUE_ZONE_ANDROID_ADB_PORT - 1))
 SERIAL="emulator-$CONSOLE_PORT"
 

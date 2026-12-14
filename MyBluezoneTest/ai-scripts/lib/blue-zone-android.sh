@@ -5,6 +5,7 @@
 #
 #   blue_zone_android_enabled   is Android switched on for this run?
 #   blue_zone_android_check     validate the settings — fails CLOSED
+#   blue_zone_android_check_port  validate just the adb port
 #   blue_zone_android_write     generate the egress filter + compose overlay
 #   blue_zone_android_summary   print what the session can now reach
 #   blue_zone_android_prompt_note  one paragraph appended to the system prompt
@@ -62,11 +63,12 @@ blue_zone_android_enabled() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# blue_zone_android_check — 0 when the settings are safe to apply, 1 otherwise.
+# blue_zone_android_check_port — 0 when BLUE_ZONE_ANDROID_ADB_PORT is a usable
+# emulator adb port. Also used on the host by android-emulator.sh, which
+# derives the console port from it.
 # ─────────────────────────────────────────────────────────────────────────────
-blue_zone_android_check() {
-  local bad=0 h abi
-
+blue_zone_android_check_port() {
+  local bad=0
   case "$BLUE_ZONE_ANDROID_ADB_PORT" in
     ''|*[!0-9]*) echo -e "  ${RED}VIOLATION${RESET} - BLUE_ZONE_ANDROID_ADB_PORT '$BLUE_ZONE_ANDROID_ADB_PORT' is not a number."; bad=1 ;;
     *) if [ "$BLUE_ZONE_ANDROID_ADB_PORT" -lt 1024 ] || [ "$BLUE_ZONE_ANDROID_ADB_PORT" -gt 65535 ]; then
@@ -81,6 +83,16 @@ blue_zone_android_check() {
          bad=1
        fi ;;
   esac
+  return "$bad"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# blue_zone_android_check — 0 when the settings are safe to apply, 1 otherwise.
+# ─────────────────────────────────────────────────────────────────────────────
+blue_zone_android_check() {
+  local bad=0 h abi tld
+
+  blue_zone_android_check_port || bad=1
 
   # Written verbatim into the compose overlay: a comma-separated list, nothing else.
   if [[ ! "$BLUE_ZONE_ANDROID_ABIS" =~ ^[a-z0-9_-]+(,[a-z0-9_-]+)*$ ]]; then
@@ -115,8 +127,19 @@ blue_zone_android_check() {
     case "$h" in
       localhost|*.localhost|*.local|*.internal|*.lan|*.home|*.corp|host.docker.internal|[0-9]*.[0-9]*.[0-9]*.[0-9]*)
         echo -e "  ${RED}VIOLATION${RESET} - BLUE_ZONE_ANDROID_EGRESS_HOSTS: '$h' points at your machine or LAN."
-        bad=1 ;;
+        bad=1; continue ;;
     esac
+    # The resolver also takes IPv4 addresses written as one number
+    # (3232235777 = 192.168.1.1), in hex (0x7f000001) or with fewer dots
+    # (127.1). A real hostname's last label (its TLD) always has a letter and
+    # never starts with 0x, so require that.
+    tld="${h##*.}"
+    if [[ "$tld" =~ [A-Za-z] && ! "$tld" =~ ^0[xX] ]]; then
+      continue
+    fi
+    echo -e "  ${RED}VIOLATION${RESET} - BLUE_ZONE_ANDROID_EGRESS_HOSTS: '$h' looks like a numeric IP address,"
+    echo    "              which can point at your machine or LAN. Use a hostname."
+    bad=1
   done
 
   return "$bad"

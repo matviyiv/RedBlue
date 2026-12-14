@@ -192,6 +192,14 @@ if blue_zone_android_enabled; then
     >/dev/null 2>&1 || echo "  (note: could not pre-fix gradle-cache volume ownership)"
 fi
 
+# Same for the claude-home volume (login credentials, ~/.claude.json), checked
+# with the image this session actually runs. A volume last written by an image
+# with a different claude uid (the Android image before its ids were pinned)
+# leaves /login unable to save credentials.
+docker compose run --rm --no-deps --user 0 --entrypoint sh claude-cli -c \
+  'd=/home/claude; [ "$(stat -c %U "$d" 2>/dev/null)" = claude ] && [ -z "$(find "$d" ! -user claude -print -quit 2>/dev/null)" ] || chown -R claude:claude "$d"' \
+  >/dev/null 2>&1 || echo "  (note: could not pre-fix claude-home volume ownership)"
+
 # ── Show mount summary ────────────────────────────────────────────────────────
 echo -e "\n${BOLD}Mounting into container (writable — changes land in $BLUE_ZONE_ROOT):${RESET}"
 for folder in "${BLUE_ZONE_FOLDERS[@]}"; do

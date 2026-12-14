@@ -50,9 +50,14 @@ RUN apt-get update \
       openjdk-17-jdk-headless \
  && rm -rf /var/lib/apt/lists/*
 
-# Same non-root user as the base image.
-RUN groupadd --system claude \
- && useradd --system --gid claude --create-home --home-dir /home/claude --shell /bin/bash claude \
+# Same non-root user as the base image, with the SAME numeric ids (100:101,
+# pinned in Dockerfile.ai-sandbox). The claude-home volume (login
+# credentials, ~/.claude.json), node_modules and gradle-cache are shared
+# between the two images; left to pick its own, useradd --system takes 999 and
+# the session cannot write files the base image created — /login then fails
+# with "credentials could not be saved".
+RUN groupadd --system --gid 101 claude \
+ && useradd --system --uid 100 --gid claude --create-home --home-dir /home/claude --shell /bin/bash claude \
  && mkdir -p /home/claude/.claude \
  && chown -R claude:claude /home/claude
 

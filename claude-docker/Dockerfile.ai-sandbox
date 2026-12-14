@@ -14,8 +14,12 @@ RUN apk add --no-cache \
 # Install Claude Code CLI globally
 RUN npm install -g @anthropic-ai/claude-code
 
-# Create non-root user for security
-RUN addgroup -S claude && adduser -S claude -G claude
+# Create non-root user for security. UID 100 / GID 101 are what `-S` has
+# always picked on this base, written out so they cannot drift: the
+# claude-home, node_modules and gradle-cache volumes are shared with
+# Dockerfile.ai-sandbox-android, which must create the SAME ids, or one image
+# cannot write what the other created (e.g. /login cannot save credentials).
+RUN addgroup -S -g 101 claude && adduser -S -u 100 -G claude claude
 
 # The claude-home volume seeds from the image's /home/claude on first use;
 # make sure the config dir exists and everything is owned by claude so

@@ -152,6 +152,11 @@ bz_write_exclude() {
       esac
       echo "!/$rf"
     done
+    # Build output generated inside the session (BLUE_ZONE_BUILD_OUTPUT_DIRS).
+    # After the re-includes so it wins; never tracked, so never synced back.
+    for dir in ${BLUE_ZONE_BUILD_OUTPUT_DIRS[@]+"${BLUE_ZONE_BUILD_OUTPUT_DIRS[@]}"}; do
+      echo "/${dir#/}/"
+    done
   } > "$out"
 }
 

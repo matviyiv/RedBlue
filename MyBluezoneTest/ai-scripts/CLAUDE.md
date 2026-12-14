@@ -191,6 +191,69 @@ Nothing about this reaches the outside world — the dev server and the browser
 are both inside the sandbox — so it is the cheapest, safest way to verify a UI
 change you just made.
 
+## Android build, tests & emulator
+
+Some interactive sessions are started with Android enabled; the session's
+system prompt says so, and `bz-android` exists on the PATH.
+
+**If Android is not enabled** (no `bz-android`, no `java`), you cannot build or
+test the Android app in this session. Do **not** try to install a JDK, the
+Android SDK or Gradle (apk, apt, sdkman, downloads, …): the image is not set up
+for it and the network will refuse most of it anyway. Stop and tell the
+developer that Android builds and tests need a session started with Android on:
+
+```bash
+BLUE_ZONE_ANDROID_ENABLED=1 ./ai-scripts/start-cli.sh
+```
+
+Everything else (Jest, TypeScript, editing Kotlin/Java source) works without it.
+The rest of this section applies only when Android is enabled.
+
+What you have: JDK 17, the Android SDK and NDK, Gradle (through the project's
+wrapper), and `adb`. What you do **not** have: the emulator itself. It runs on
+the developer's machine, and you reach it only through adb at `adb-relay:5555`.
+
+```bash
+bz-android connect                 # adb connect + reverse Metro's port (8081)
+bz-android build                   # debug APK: ./gradlew assembleDebug
+bz-android test                    # JVM unit tests (src/test), no emulator needed
+bz-android test --tests '*FooTest*'  # a subset; extra args go to Gradle
+bz-android run                     # Metro in background + install + launch
+bz-android screenshot /tmp/s.png   # then Read the PNG to see the screen
+bz-android logs                    # logcat: errors + ReactNativeJS
+```
+
+- `bz-android prepare` (run by `build`/`test`/`run`) adds a throwaway
+  `android/app/debug.keystore`; if the Google Services plugin is applied, a
+  placeholder `android/app/google-services.json`; and, when the real ones were
+  stripped, a minimal `android/app/src/main/AndroidManifest.xml` and
+  `android/gradle.properties`. All of these are red zone: they are
+  never synced back, and Firebase calls will fail at runtime — expected here.
+  Never try to obtain the real files.
+- If `bz-android` says Gradle build files (`settings.gradle`,
+  `gradle-wrapper.properties`, scripts pulled in with `apply from:`) are not in
+  this workspace, they were stripped on purpose — usually because they name a
+  company mirror. Do **not** write your own versions or download Gradle some
+  other way. Tell the developer to run `./ai-scripts/android-overrides.sh` on
+  their machine and start a new session. Sandbox copies they keep in
+  `android/blue-zone-overrides/` are put in place automatically.
+- Run Android unit tests with `bz-android test`, not `./gradlew test` directly:
+  it fills in the stripped files first and avoids a JVM setting that breaks the
+  React Native build. It ends with a pass/fail summary and the failing test names.
+  Instrumented tests (`connectedAndroidTest`) need the emulator; ask first.
+- Gradle reaches only Google Maven, Maven Central and the Gradle portal through
+  the egress proxy. A dependency from anywhere else fails with a proxy refusal;
+  say which host you need and let the developer decide.
+- If `connect` reports `unauthorized`, ask the developer to accept the
+  "Allow USB debugging?" prompt on the emulator screen.
+- The first build is slow (cold Gradle cache, emulated x86 on Apple Silicon).
+  Later ones are incremental. Run long builds in the background.
+- `adb shell` gives you a shell **on the emulator**, which has the developer's
+  network. The same rules as for the browser apply: never use the emulator to
+  send workspace content anywhere, and do not turn its network (airplane mode)
+  back on unless the developer asks. Never try to reach the emulator console
+  (port 5554) or the host any other way.
+
 ## Finish every task with a review
 
 Your team keeps shared agents and skills in `/workspace/.claude/` (mounted

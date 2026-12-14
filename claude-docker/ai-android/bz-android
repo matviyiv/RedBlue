@@ -1,0 +1,436 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────────────────────
+# bz-android — Android helper inside the blue-zone sandbox.
+#
+#   bz-android connect            connect adb to the emulator on the host (via
+#                                 adb-relay) and reverse Metro's port onto it
+#   bz-android prepare [dir]      fill in what the blue zone strips and a debug
+#                                 build needs (debug keystore, placeholder
+#                                 google-services.json, AndroidManifest.xml,
+#                                 gradle.properties) — never overwrites
+#   bz-android build [dir]        prepare + ./gradlew assembleDebug
+#   bz-android test [dir] [args]  prepare + JVM unit tests (testDebugUnitTest),
+#                                 no emulator needed; args go to Gradle,
+#                                 e.g. --tests '*LoginViewModelTest*'
+#   bz-android run [dir]          connect + prepare + Metro + install & launch
+#   bz-android screenshot [file]  save the emulator screen as PNG
+#   bz-android logs [lines]       recent logcat: errors + ReactNativeJS
+#   bz-android status             toolchain, relay and device summary
+#
+# [dir] is the React Native project root (default: /workspace). Files this adds
+# match red-zone rules, so sync-back.sh never copies them into your repo.
+# ─────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+ADB_TARGET="${BLUE_ZONE_ADB_TARGET:-adb-relay:5555}"
+METRO_PORT="${RCT_METRO_PORT:-8081}"
+DEBUG_KEYSTORE=/opt/android-debug/debug.keystore
+
+say()  { printf '\033[0;36m[bz-android]\033[0m %s\n' "$*"; }
+warn() { printf '\033[0;33m[bz-android]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[0;31m[bz-android]\033[0m %s\n' "$*" >&2; exit 1; }
+
+project_dir() {
+  local d="${1:-/workspace}"
+  [ -d "$d/android" ] || die "no android/ folder in $d — pass the React Native project root."
+  printf '%s' "$d"
+}
+
+# ── connect ──────────────────────────────────────────────────────────────────
+cmd_connect() {
+  adb start-server >/dev/null 2>&1 || true
+  if adb devices | awk 'NR>1 && $2=="device"' | grep -q "^$ADB_TARGET"; then
+    say "already connected to $ADB_TARGET"
+  else
+    say "connecting to $ADB_TARGET ..."
+    local out
+    out="$(adb connect "$ADB_TARGET" 2>&1 || true)"
+    case "$out" in
+      *"connected to"*) ;;
+      *)
+        die "adb could not reach the emulator ($out).
+  • Is the emulator running on the host?   ./ai-scripts/android-emulator.sh start
+  • Is BLUE_ZONE_ANDROID_ADB_PORT the emulator's adb port (console port + 1)?
+  • Is adb-relay up?                       docker compose ps adb-relay" ;;
+    esac
+  fi
+  # 'unauthorized' means the emulator's adbd wants RSA approval; accept the
+  # prompt on the emulator screen once (the key persists in claude-home).
+  timeout 60 adb -s "$ADB_TARGET" wait-for-device \
+    || die "emulator did not come online within 60s (check the emulator window for an authorization prompt)."
+  local boot=""
+  for _ in $(seq 1 90); do
+    # `|| true`: a transient adb error (device briefly offline) must retry,
+    # not end the script silently under set -e.
+    boot="$(adb -s "$ADB_TARGET" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+    [ "$boot" = "1" ] && break
+    sleep 2
+  done
+  [ "$boot" = "1" ] || die "emulator is connected but has not finished booting."
+  # Metro runs in THIS container. adb reverse is served by our own adb server,
+  # so the app's request to localhost:8081 on the device lands here — no host
+  # port, no published port.
+  adb -s "$ADB_TARGET" reverse "tcp:$METRO_PORT" "tcp:$METRO_PORT" >/dev/null
+  say "device ready: $(adb -s "$ADB_TARGET" shell getprop ro.product.model | tr -d '\r'), \
+Android $(adb -s "$ADB_TARGET" shell getprop ro.build.version.release | tr -d '\r'), \
+ABI $(adb -s "$ADB_TARGET" shell getprop ro.product.cpu.abi | tr -d '\r'); Metro port $METRO_PORT reversed."
+}
+
+# ── prepare ──────────────────────────────────────────────────────────────────
+# Placeholder google-services.json — just enough for the Google Services Gradle
+# plugin to configure a debug build. Firebase calls at runtime will fail; that
+# is expected in the blue zone (the real file is red zone).
+write_placeholder_google_services() {
+  local file="$1"; shift
+  local clients="" pkg
+  for pkg in "$@"; do
+    [ -n "$clients" ] && clients="$clients,"
+    clients="$clients
+    {
+      \"client_info\": {
+        \"mobilesdk_app_id\": \"1:000000000000:android:0000000000000000\",
+        \"android_client_info\": { \"package_name\": \"$pkg\" }
+      },
+      \"oauth_client\": [],
+      \"api_key\": [ { \"current_key\": \"blue-zone-placeholder-not-a-real-key\" } ],
+      \"services\": { \"appinvite_service\": { \"other_platform_oauth_client\": [] } }
+    }"
+  done
+  cat > "$file" <<JSON
+{
+  "_comment": "PLACEHOLDER generated by bz-android in the blue-zone sandbox. Not a real Firebase project.",
+  "project_info": {
+    "project_number": "000000000000",
+    "project_id": "blue-zone-placeholder",
+    "storage_bucket": "blue-zone-placeholder.appspot.com"
+  },
+  "client": [$clients
+  ],
+  "configuration_version": "1"
+}
+JSON
+}
+
+# Fully qualified name of the class in android/app/src/main/{java,kotlin}
+# whose file is <name>.kt or <name>.java, from its `package` line. Empty when
+# there is no such file.
+find_app_class() {
+  local main="$1" name="$2" file pkg
+  file="$(find "$main/java" "$main/kotlin" \( -name "$name.kt" -o -name "$name.java" \) \
+            -type f 2>/dev/null | head -1 || true)"
+  [ -n "$file" ] || return 0
+  pkg="$(sed -nE 's/^[[:space:]]*package[[:space:]]+([A-Za-z0-9_.]+).*/\1/p' "$file" | head -1)"
+  [ -n "$pkg" ] && printf '%s.%s' "$pkg" "$name" || printf '%s' "$name"
+}
+
+# Minimal AndroidManifest.xml for a debug build, used only when the real one
+# was stripped (it is red zone by default). It declares the React Native entry
+# points and nothing else: permissions, extra activities, deep links and
+# <meta-data> from the real manifest are absent, so features that rely on them
+# will not work in the sandbox build.
+write_placeholder_manifest() {
+  local main="$1" file="$1/AndroidManifest.xml" activity application res attrs=""
+  activity="$(find_app_class "$main" MainActivity)"
+  [ -n "$activity" ] || die "AndroidManifest.xml is missing (red zone) and no MainActivity.kt/.java was found
+  under android/app/src/main to generate a placeholder from."
+  application="$(find_app_class "$main" MainApplication)"
+  res="$main/res"
+  [ -n "$application" ] && attrs="$attrs
+        android:name=\"$application\""
+  grep -qs 'name="app_name"' "$res"/values/strings.xml \
+    && attrs="$attrs
+        android:label=\"@string/app_name\""
+  ls "$res"/mipmap-*/ic_launcher.* >/dev/null 2>&1 \
+    && attrs="$attrs
+        android:icon=\"@mipmap/ic_launcher\""
+  grep -qs 'name="AppTheme"' "$res"/values/styles.xml \
+    && attrs="$attrs
+        android:theme=\"@style/AppTheme\""
+  cat > "$file" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PLACEHOLDER generated by bz-android in the blue-zone sandbox: the real
+     manifest is red zone. Debug build only; never synced back. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application$attrs
+        android:allowBackup="false"
+        android:usesCleartextTraffic="true"
+        android:supportsRtl="true">
+        <activity
+            android:name="$activity"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+XML
+}
+
+# android/gradle.properties is red zone by default, and without it AGP refuses
+# AndroidX dependencies and React Native falls back to its old defaults. These
+# are the React Native template's keys; override the two RN switches with
+# BZ_ANDROID_NEW_ARCH / BZ_ANDROID_HERMES when the project differs.
+write_placeholder_gradle_properties() {
+  cat > "$1" <<PROPS
+# PLACEHOLDER generated by bz-android in the blue-zone sandbox: the real file
+# is red zone. Never synced back. Proxy and heap come from \$GRADLE_USER_HOME.
+android.useAndroidX=true
+android.enableJetifier=false
+newArchEnabled=${BZ_ANDROID_NEW_ARCH:-true}
+hermesEnabled=${BZ_ANDROID_HERMES:-true}
+PROPS
+}
+
+# Sandbox copies of build files the content denylist stripped (usually for
+# naming a company mirror), kept by the developer in
+# android/blue-zone-overrides/<path> — see ai-scripts/android-overrides.sh.
+# Each is put in place only where the real file is missing; never overwrites.
+apply_overrides() {
+  local android="$1/android" ov="$1/android/blue-zone-overrides" rel
+  [ -d "$ov" ] || return 0
+  while IFS= read -r rel; do
+    [ -e "$android/$rel" ] && continue
+    mkdir -p "$(dirname "$android/$rel")"
+    cp "$ov/$rel" "$android/$rel"
+    say "used sandbox copy android/$rel (from android/blue-zone-overrides — never synced back)"
+  done < <(cd "$ov" && find . -type f ! -name README.md | sed 's|^\./||' | LC_ALL=C sort)
+}
+
+# a/b/../c -> a/c, ./ dropped — for display only.
+tidy_path() {
+  local p="$1" prev=""
+  while [ "$p" != "$prev" ]; do
+    prev="$p"
+    p="$(printf '%s' "$p" | sed -E 's#/\./#/#g; s#[^/]+/\.\./##')"
+  done
+  printf '%s' "$p"
+}
+
+# Gradle cannot start without these. Missing ones were stripped from the blue
+# zone; say so plainly instead of letting Gradle fail with a wrapper error.
+check_gradle_files() {
+  local android="$1/android" f dir ref missing=()
+  [ -f "$android/gradle/wrapper/gradle-wrapper.properties" ] \
+    || missing+=("android/gradle/wrapper/gradle-wrapper.properties")
+  [ -f "$android/settings.gradle" ] || [ -f "$android/settings.gradle.kts" ] \
+    || missing+=("android/settings.gradle")
+  # Scripts pulled in with `apply from: '<relative path>'`.
+  for f in "$android"/build.gradle "$android"/build.gradle.kts \
+           "$android"/app/build.gradle "$android"/app/build.gradle.kts \
+           "$android"/settings.gradle "$android"/settings.gradle.kts; do
+    [ -f "$f" ] || continue
+    dir="$(dirname "$f")"
+    while IFS= read -r ref; do
+      case "$ref" in ''|*'$'*|/*|http*) continue ;; esac
+      [ -e "$dir/$ref" ] || missing+=("$(tidy_path "android${dir#"$android"}/$ref")")
+    done < <(sed -nE "s/.*apply[[:space:]]*\(?[[:space:]]*from[[:space:]]*[:=][[:space:]]*(file\()?[\"']([^\"']+)[\"'].*/\2/p" "$f")
+  done
+  [ "${#missing[@]}" -eq 0 ] && return 0
+  {
+    printf '\033[0;31m[bz-android]\033[0m Gradle cannot run: these build files are not in this workspace:\n'
+    printf '  %s\n' "${missing[@]}"
+    cat <<'MSG'
+They were stripped from the blue zone (BLUE_ZONE_MANIFEST.md says why) —
+usually because they name a company Gradle/Maven mirror. Do not recreate them.
+Ask the developer to run, on their machine:
+
+    ./ai-scripts/android-overrides.sh
+
+It makes reviewed sandbox copies (mirror swapped for public repositories) in
+android/blue-zone-overrides/, which the next session puts in place.
+MSG
+  } >&2
+  exit 1
+}
+
+cmd_prepare() {
+  local root app gradle
+  root="$(project_dir "${1:-}")"
+  app="$root/android/app"
+  apply_overrides "$root"
+  gradle="$(ls "$app"/build.gradle "$app"/build.gradle.kts 2>/dev/null | head -1 || true)"
+  [ -n "$gradle" ] || die "no android/app/build.gradle(.kts) in $root"
+  check_gradle_files "$root"
+
+  # AndroidManifest.xml and gradle.properties are stripped by the default
+  # red-zone rules; a build cannot start without them.
+  if [ ! -f "$app/src/main/AndroidManifest.xml" ]; then
+    write_placeholder_manifest "$app/src/main"
+    warn "added placeholder android/app/src/main/AndroidManifest.xml (red zone — never synced back)."
+    warn "  It declares only MainActivity/MainApplication: permissions, deep links and"
+    warn "  <meta-data> from the real manifest are missing in this build."
+  fi
+  if [ ! -f "$root/android/gradle.properties" ]; then
+    write_placeholder_gradle_properties "$root/android/gradle.properties"
+    say "added placeholder android/gradle.properties: AndroidX on, newArchEnabled=${BZ_ANDROID_NEW_ARCH:-true}, hermesEnabled=${BZ_ANDROID_HERMES:-true} (red zone — never synced back)"
+  fi
+
+  # Debug keystore — the template signs debug builds with app/debug.keystore.
+  if grep -q "debug.keystore" "$gradle" && [ ! -f "$app/debug.keystore" ]; then
+    cp "$DEBUG_KEYSTORE" "$app/debug.keystore"
+    say "added throwaway android/app/debug.keystore (red zone — never synced back)"
+  fi
+
+  # Placeholder google-services.json, only when the plugin is applied.
+  if grep -Eq "com\.google\.gms\.google-services" "$gradle" \
+     && [ ! -f "$app/google-services.json" ] \
+     && [ ! -f "$app/src/debug/google-services.json" ]; then
+    local app_id suffixes pkgs=() s
+    app_id="$(grep -Eo 'applicationId[[:space:]=]+["'\''][^"'\'']+' "$gradle" | head -1 | grep -Eo '[^"'\'']+$' || true)"
+    [ -n "$app_id" ] || app_id="$(grep -Eo 'namespace[[:space:]=]+["'\''][^"'\'']+' "$gradle" | head -1 | grep -Eo '[^"'\'']+$' || true)"
+    if [ -z "$app_id" ]; then
+      warn "google-services plugin applied but no applicationId found; skipped the placeholder."
+    else
+      pkgs+=("$app_id")
+      suffixes="$(grep -Eo 'applicationIdSuffix[[:space:]=]+["'\''][^"'\'']+' "$gradle" | grep -Eo '[^"'\'']+$' || true)"
+      for s in $suffixes; do pkgs+=("$app_id$s"); done
+      write_placeholder_google_services "$app/google-services.json" "${pkgs[@]}"
+      say "added placeholder android/app/google-services.json for: ${pkgs[*]} (red zone — never synced back)"
+    fi
+  fi
+
+  if [ ! -x "$root/android/gradlew" ]; then
+    if [ -f "$root/android/gradlew" ]; then chmod +x "$root/android/gradlew"
+    else warn "android/gradlew is missing — is the Gradle wrapper in the blue zone?"; fi
+  fi
+}
+
+# JAVA_TOOL_OPTIONS, when set at all (even empty), makes every JVM print
+# "Picked up JAVA_TOOL_OPTIONS" on stderr, and the Android Gradle plugin reads
+# that from the prefab tool as a failure: React Native's native build dies with
+# "[CXX1210] No compatible library found". Gradle's proxy comes from
+# $GRADLE_USER_HOME/gradle.properties instead, so nothing is lost.
+clear_java_tool_options() {
+  if [ -n "${JAVA_TOOL_OPTIONS+set}" ]; then
+    warn "unsetting JAVA_TOOL_OPTIONS for this build (it breaks React Native's native build)"
+    unset JAVA_TOOL_OPTIONS
+  fi
+}
+
+# ── build ────────────────────────────────────────────────────────────────────
+cmd_build() {
+  local root
+  root="$(project_dir "${1:-}")"
+  cmd_prepare "$root"
+  [ -d "$root/node_modules/react-native" ] || die "node_modules is not installed — run yarn/npm install in $root first."
+  clear_java_tool_options
+  say "assembleDebug (ABIs: ${ORG_GRADLE_PROJECT_reactNativeArchitectures:-all})"
+  (cd "$root/android" && ./gradlew assembleDebug --console=plain)
+  say "APK(s):"
+  find "$root/android/app/build/outputs/apk" -name '*.apk' -printf '  %p (%s bytes)\n' 2>/dev/null || true
+}
+
+# ── test ─────────────────────────────────────────────────────────────────────
+# JVM unit tests (src/test/...): run in this container, no emulator needed.
+# bz-android test [dir] [gradle args...]   e.g.  bz-android test --tests '*Foo*'
+cmd_test() {
+  local root task="testDebugUnitTest" rc=0 since
+  if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then root="$(project_dir "$1")"; shift
+  else root="$(project_dir "")"; fi
+  cmd_prepare "$root"
+  [ -d "$root/node_modules/react-native" ] || die "node_modules is not installed — run yarn/npm install in $root first."
+  clear_java_tool_options
+  say "$task $*"
+  # Results from THIS run only: Gradle leaves older XML from earlier runs and
+  # from tasks it skipped as up to date.
+  since="$(mktemp)"
+  (cd "$root/android" && ./gradlew "$task" --console=plain --continue "$@") || rc=$?
+  test_summary "$root/android" "$since"
+  rm -f "$since"
+  [ "$rc" -eq 0 ] || die "unit tests failed (gradle exit $rc) — see the failures above and the HTML report."
+  say "unit tests passed."
+}
+
+# Totals and failed test names from the JUnit XML Gradle wrote since <marker>.
+test_summary() {
+  local android="$1" since="$2" files
+  files="$(find "$android" -path '*/build/test-results/*' -name 'TEST-*.xml' -newer "$since" 2>/dev/null || true)"
+  if [ -z "$files" ]; then
+    warn "no test results from this run (no src/test sources, tests up to date, or the build failed first)."
+    return 0
+  fi
+  # shellcheck disable=SC2086  # word-split the file list on purpose
+  awk '
+    /<testsuite / {
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^tests=/)    { gsub(/[^0-9]/, "", $i); t += $i }
+        if ($i ~ /^failures=/) { gsub(/[^0-9]/, "", $i); f += $i }
+        if ($i ~ /^errors=/)   { gsub(/[^0-9]/, "", $i); e += $i }
+        if ($i ~ /^skipped=/)  { gsub(/[^0-9]/, "", $i); k += $i }
+      }
+    }
+    /<testcase / { match($0, /name="[^"]*"/); name = substr($0, RSTART + 6, RLENGTH - 7)
+                   match($0, /classname="[^"]*"/); cls = substr($0, RSTART + 11, RLENGTH - 12) }
+    /<(failure|error)[ >]/ { failed[++n] = cls "." name }
+    END {
+      printf "[bz-android] tests: %d, failed: %d, errors: %d, skipped: %d\n", t, f, e, k
+      for (i = 1; i <= n && i <= 30; i++) printf "  FAILED %s\n", failed[i]
+      if (n > 30) printf "  ... and %d more\n", n - 30
+    }' $files
+  find "$android" -path '*/build/reports/tests/*' -name index.html -printf '  report: %p\n' 2>/dev/null || true
+}
+
+# ── run ──────────────────────────────────────────────────────────────────────
+metro_running() {
+  curl -fs --noproxy '*' "http://localhost:$METRO_PORT/status" 2>/dev/null | grep -q "packager-status:running"
+}
+
+cmd_run() {
+  local root
+  root="$(project_dir "${1:-}")"
+  cmd_connect
+  cmd_prepare "$root"
+  [ -d "$root/node_modules/react-native" ] || die "node_modules is not installed — run yarn/npm install in $root first."
+  if metro_running; then
+    say "Metro already running on :$METRO_PORT"
+  else
+    say "starting Metro in the background (log: /tmp/metro.log)"
+    (cd "$root" && nohup npx react-native start --port "$METRO_PORT" >/tmp/metro.log 2>&1 &)
+    for _ in $(seq 1 60); do metro_running && break; sleep 1; done
+    metro_running || die "Metro did not start — see /tmp/metro.log"
+  fi
+  clear_java_tool_options
+  say "building, installing and launching on $ADB_TARGET ..."
+  (cd "$root" && ANDROID_SERIAL="$ADB_TARGET" npx react-native run-android \
+      --no-packager --active-arch-only --port "$METRO_PORT")
+  say "launched. 'bz-android screenshot' to see it, 'bz-android logs' for errors."
+}
+
+# ── screenshot / logs / status ───────────────────────────────────────────────
+cmd_screenshot() {
+  local out="${1:-/tmp/emulator-screen.png}"
+  adb -s "$ADB_TARGET" exec-out screencap -p > "$out"
+  say "saved $out"
+}
+
+cmd_logs() {
+  local n="${1:-200}"
+  adb -s "$ADB_TARGET" logcat -d -v brief '*:E' 'ReactNativeJS:V' 'ReactNative:W' | tail -n "$n"
+}
+
+cmd_status() {
+  say "java:   $(java -version 2>&1 | grep -m1 version)"
+  say "sdk:    $ANDROID_HOME ($(ls "$ANDROID_HOME/platforms" 2>/dev/null | tr '\n' ' '))"
+  say "ndk:    $(ls "$ANDROID_HOME/ndk" 2>/dev/null | tr '\n' ' ')"
+  say "abis:   ${ORG_GRADLE_PROJECT_reactNativeArchitectures:-all}"
+  say "target: $ADB_TARGET"
+  adb devices -l
+}
+
+case "${1:-}" in
+  connect)    shift; cmd_connect "$@" ;;
+  prepare)    shift; cmd_prepare "$@" ;;
+  build)      shift; cmd_build "$@" ;;
+  test)       shift; cmd_test "$@" ;;
+  run)        shift; cmd_run "$@" ;;
+  screenshot) shift; cmd_screenshot "$@" ;;
+  logs)       shift; cmd_logs "$@" ;;
+  status)     shift; cmd_status "$@" ;;
+  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac
